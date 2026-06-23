@@ -64,6 +64,20 @@ export type SmartLockerData = {
 
 export type LockerCommandAction = "open" | "close";
 
+function createCommandId() {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+
+  const randomValues = new Uint32Array(4);
+  globalThis.crypto?.getRandomValues(randomValues);
+
+  return [
+    Date.now().toString(36),
+    ...Array.from(randomValues, (value) => value.toString(36)),
+  ].join("-");
+}
+
 function normalizeUid(value: string) {
   return value.replaceAll("_", ":").toUpperCase();
 }
@@ -231,7 +245,7 @@ export async function createLockerCommand({
   idToken: string;
 }) {
   const now = Date.now();
-  const commandId = crypto.randomUUID();
+  const commandId = createCommandId();
   const response = await fetch(
     buildFirebaseDatabaseUrl(`lockerCommands/${lockerId}`, idToken),
     {
