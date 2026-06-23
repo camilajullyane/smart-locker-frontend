@@ -20,10 +20,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { mockLockers } from "@/data/mock-lockers";
-import { mockUsers } from "@/data/mock-users";
-
-const overviewDate = "2026-06-11";
+import { useSmartLockerData } from "@/hooks/use-smart-locker-data";
 
 const hourlyAccessData = [
   { hour: "07h", authorized: 4, denied: 0 },
@@ -52,7 +49,9 @@ function getPercent(value: number, max: number) {
 }
 
 function OverviewPage() {
-  const accessEvents = mockUsers.flatMap((user) =>
+  const { users, lockers, isLoading, error } = useSmartLockerData();
+  const overviewDate = new Date().toISOString().slice(0, 10);
+  const accessEvents = users.flatMap((user) =>
     user.recentEvents.map((event) => ({
       ...event,
       userName: user.name,
@@ -70,13 +69,13 @@ function OverviewPage() {
   const deniedToday = todayEvents.filter(
     (event) => event.status === "denied",
   ).length;
-  const availableLockers = mockLockers.filter(
+  const availableLockers = lockers.filter(
     (locker) => locker.status === "available",
   ).length;
-  const onlineDevices = mockLockers.filter(
+  const onlineDevices = lockers.filter(
     (locker) => locker.deviceStatus === "online",
   ).length;
-  const activeAlerts = mockLockers.reduce(
+  const activeAlerts = lockers.reduce(
     (total, locker) => total + locker.alertsCount,
     0,
   );
@@ -89,19 +88,17 @@ function OverviewPage() {
     },
     {
       label: "Ocupados",
-      value: mockLockers.filter((locker) => locker.status === "occupied")
-        .length,
+      value: lockers.filter((locker) => locker.status === "occupied").length,
       className: "bg-sky-400",
     },
     {
       label: "Manutencao",
-      value: mockLockers.filter((locker) => locker.status === "maintenance")
-        .length,
+      value: lockers.filter((locker) => locker.status === "maintenance").length,
       className: "bg-amber-400",
     },
     {
       label: "Offline",
-      value: mockLockers.filter((locker) => locker.status === "offline").length,
+      value: lockers.filter((locker) => locker.status === "offline").length,
       className: "bg-red-400",
     },
   ];
@@ -126,6 +123,14 @@ function OverviewPage() {
           Acompanhe a operacao dos lockers, acessos RFID e dispositivos ESP32.
         </p>
       </div>
+
+      {isLoading ? (
+        <p className="text-sm text-muted-foreground">
+          Carregando dados do Firebase...
+        </p>
+      ) : null}
+
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <SummaryCard
@@ -211,7 +216,7 @@ function OverviewPage() {
                   <div
                     className={`h-full ${item.className}`}
                     style={{
-                      width: `${getPercent(item.value, mockLockers.length)}%`,
+                      width: `${getPercent(item.value, lockers.length)}%`,
                     }}
                   />
                 </div>
@@ -270,7 +275,7 @@ function OverviewPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {mockLockers.map((locker) => (
+            {lockers.map((locker) => (
               <div
                 key={locker.esp32Id}
                 className="rounded-lg border border-neutral-800 bg-neutral-950/70 p-3"

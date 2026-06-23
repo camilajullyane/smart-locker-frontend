@@ -6,8 +6,28 @@ import type {
 } from "@/types/locker";
 import type { User, UserAccessEvent } from "@/types/user";
 
-const FIREBASE_DATABASE_URL =
+export const FIREBASE_DATABASE_URL =
   "https://projeto-top-redes-default-rtdb.firebaseio.com";
+
+export type AppUserRole = "super" | "locker_user";
+
+export type AppUserProfile = {
+  uid: string;
+  email: string;
+  name: string;
+  role: AppUserRole;
+  active: boolean;
+  allowedLockers: Record<string, boolean>;
+};
+
+type FirebaseAppUser = {
+  active?: boolean;
+  allowedLockers?: Record<string, boolean>;
+  email?: string;
+  lockerId?: string;
+  name?: string;
+  role?: string;
+};
 
 type FirebaseAuthorizedUser = {
   active?: boolean;
@@ -31,6 +51,7 @@ type FirebaseLog = {
 };
 
 type FirebaseDatabase = {
+  appUsers?: Record<string, FirebaseAppUser>;
   authorizedUsers?: Record<string, FirebaseAuthorizedUser>;
   lockers?: Record<string, FirebaseLocker>;
   logs?: Record<string, FirebaseLog>;
@@ -47,6 +68,33 @@ function normalizeUid(value: string) {
 
 function uidToKey(value: string) {
   return value.replaceAll(":", "_").toUpperCase();
+}
+
+function buildFirebaseDatabaseUrl(path: string, idToken?: string) {
+  const normalizedPath = path.replace(/^\/+/, "");
+  const url = new URL(`${FIREBASE_DATABASE_URL}/${normalizedPath}.json`);
+
+  if (idToken) {
+    url.searchParams.set("auth", idToken);
+  }
+
+  return url.toString();
+}
+
+function normalizeAppUserRole(role?: string): AppUserRole {
+  return role === "super" ? "super" : "locker_user";
+}
+
+function getAllowedLockers(user: FirebaseAppUser) {
+  if (user.allowedLockers) {
+    return user.allowedLockers;
+  }
+
+  if (user.lockerId) {
+    return { [user.lockerId]: true };
+  }
+
+  return {};
 }
 
 function normalizeStatus(value?: string) {
@@ -132,6 +180,80 @@ export async function fetchSmartLockerData(
   }
 
   return mapFirebaseDatabase(await response.json());
+}
+
+export async function fetchAppUserProfile({
+  uid,
+  email,
+  idToken,
+  signal,
+}: {
+  uid: string;
+  email: string;
+  idToken: string;
+  signal?: AbortSignal;
+}): Promise<AppUserProfile | null> {
+  const response = await fetch(buildFirebaseDatabaseUrl(`appUsers/${uid}`, idToken), {
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error("Nao foi possivel carregar o perfil do usuario.");
+  }
+
+  const user = (await response.json()) as FirebaseAppUser | null;
+
+  if (!user) {
+    return null;
+  }
+
+  return {
+    uid,
+    email: user.email ?? email,
+    name: user.name ?? user.email ?? email,
+    role: normalizeAppUserRole(user.role),
+    active: user.active !== false,
+    allowedLockers: getAllowedLockers(user),
+  };
+}
+
+export async function createLockerOpenCommand({
+  lockerId,
+  user,
+  idToken,
+}: {
+  lockerId: string;
+  user: AppUserProfile;
+  idToken: string;
+}) {
+  const now = Date.now();
+  const commandId = crypto.randomUUID();
+  const response = await fetch(
+    buildFirebaseDatabaseUrl(`lockerCommands/${lockerId}`, idToken),
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "open",
+        allowed: true,
+        commandId,
+        createdAtMs: now,
+        expiresAtMs: now + 30000,
+        requestedBy: user.uid,
+        requestedByEmail: user.email,
+        requestedByName: user.name,
+        status: "pending",
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error("Nao foi possivel enviar o comando para o locker.");
+  }
+
+  return commandId;
 }
 
 export function mapFirebaseDatabase(database: FirebaseDatabase): SmartLockerData {
