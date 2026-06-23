@@ -1,6 +1,12 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { BoxesIcon, LogOutIcon, UnlockIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  CheckCircle2Icon,
+  DoorClosedIcon,
+  Loader2Icon,
+  LockKeyholeIcon,
+  LogOutIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { useAuth } from "@/auth/auth-context";
 import { Button } from "@/components/ui/button";
@@ -11,139 +17,286 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { createLockerOpenCommand } from "@/lib/firebase-data";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { createLockerCommand } from "@/lib/firebase-data";
+
+type AccessCommandStatus = "idle" | "opening" | "opened" | "closing" | "closed";
+
+function getLockerIdFromUrl() {
+  return new URLSearchParams(window.location.search).get("lockerId")?.trim() ?? "";
+}
 
 function AccessPage() {
   const navigate = useNavigate();
-  const { idToken, isAuthenticated, profile, signOut, status } = useAuth();
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [isSendingCommand, setIsSendingCommand] = useState(false);
+  const { idToken, isAuthenticated, profile, signIn, signOut, status } =
+    useAuth();
+  const lockerId = useMemo(() => getLockerIdFromUrl(), []);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
+  const [commandStatus, setCommandStatus] =
+    useState<AccessCommandStatus>("idle");
+  const [openedLockerId, setOpenedLockerId] = useState<string | null>(null);
 
-  const allowedLockerIds = useMemo(() => {
-    return Object.entries(profile?.allowedLockers ?? {})
-      .filter(([, allowed]) => allowed)
-      .map(([lockerId]) => lockerId);
-  }, [profile?.allowedLockers]);
+  const canUseLocker =
+    Boolean(lockerId) &&
+    Boolean(profile) &&
+    (profile?.role === "super" || profile?.allowedLockers[lockerId] === true);
 
   useEffect(() => {
-    if (status === "loading") {
+    if (
+      status !== "authenticated" ||
+      !profile ||
+      !idToken ||
+      !lockerId ||
+      openedLockerId === lockerId ||
+      commandStatus !== "idle"
+    ) {
       return;
     }
 
-    if (!isAuthenticated) {
-      void navigate({ to: "/login" });
-    }
-  }, [isAuthenticated, navigate, status]);
-
-  async function handleOpenLocker(lockerId: string) {
-    if (!profile || !idToken) {
-      setFeedback("Faca login novamente para liberar o locker.");
+    if (!canUseLocker) {
+      setError("Este usuario nao tem permissao para liberar este locker.");
       return;
     }
 
-    setFeedback(null);
-    setIsSendingCommand(true);
+    async function openLockerAfterLogin() {
+      setError(null);
+      setCommandStatus("opening");
+
+      try {
+        await createLockerCommand({
+          action: "open",
+          idToken: idToken!,
+          lockerId,
+          user: profile!,
+        });
+        setOpenedLockerId(lockerId);
+        setCommandStatus("opened");
+      } catch (caughtError) {
+        setCommandStatus("idle");
+        setError(
+          caughtError instanceof Error
+            ? caughtError.message
+            : "Nao foi possivel liberar o locker.",
+        );
+      }
+    }
+
+    void openLockerAfterLogin();
+  }, [
+    canUseLocker,
+    commandStatus,
+    idToken,
+    lockerId,
+    openedLockerId,
+    profile,
+    status,
+  ]);
+
+  async function handleSubmitLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setIsSubmittingLogin(true);
 
     try {
-      await createLockerOpenCommand({ idToken, lockerId, user: profile });
-      setFeedback(
-        `Comando enviado para ${lockerId}. A ESP32 pode abrir em ate alguns segundos.`,
-      );
+      await signIn(email, password);
     } catch (caughtError) {
-      setFeedback(
+      setError(
         caughtError instanceof Error
           ? caughtError.message
-          : "Nao foi possivel liberar o locker.",
+          : "Nao foi possivel fazer login.",
       );
     } finally {
-      setIsSendingCommand(false);
+      setIsSubmittingLogin(false);
+    }
+  }
+
+  async function handleCloseLocker() {
+    if (!profile || !idToken || !lockerId) {
+      setError("Faca login novamente para fechar o locker.");
+      return;
+    }
+
+    setError(null);
+    setCommandStatus("closing");
+
+    try {
+      await createLockerCommand({
+        action: "close",
+        idToken,
+        lockerId,
+        user: profile,
+      });
+      setCommandStatus("closed");
+    } catch (caughtError) {
+      setCommandStatus("opened");
+      setError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "Nao foi possivel enviar o fechamento do locker.",
+      );
     }
   }
 
   function handleSignOut() {
     signOut();
-    void navigate({ to: "/login" });
+    setCommandStatus("idle");
+    setOpenedLockerId(null);
   }
 
+  function handleGoToDashboard() {
+    void navigate({ to: "/" });
+  }
+
+  const isLoadingAuth = status === "loading";
+  const showLoginForm = status === "unauthenticated";
+  const showOpeningState = commandStatus === "opening";
+  const showSuccessState =
+    commandStatus === "opened" ||
+    commandStatus === "closing" ||
+    commandStatus === "closed";
+
   return (
-    <main className="dark min-h-screen bg-neutral-950 px-4 py-8 text-neutral-100">
-      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
-        <header className="flex items-center justify-between gap-4">
-          <div>
-            <p className="text-sm text-muted-foreground">Smart Locker</p>
-            <h1 className="text-2xl font-semibold">Liberar locker</h1>
+    <main className="dark flex min-h-screen items-center justify-center bg-neutral-950 px-4 py-8 text-neutral-100">
+      <Card className="w-full max-w-md border-neutral-800 bg-neutral-950/90">
+        <CardHeader className="space-y-4 text-center">
+          <div className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-neutral-100 text-neutral-950">
+            {showSuccessState ? <CheckCircle2Icon /> : <LockKeyholeIcon />}
           </div>
 
-          <Button onClick={handleSignOut} type="button" variant="outline">
-            <LogOutIcon />
-            Sair
-          </Button>
-        </header>
+          <div>
+            <CardTitle className="text-2xl">
+              {showSuccessState ? "Locker liberado" : "Acessar locker"}
+            </CardTitle>
+            <CardDescription>
+              {lockerId
+                ? `Locker solicitado: ${lockerId}`
+                : "QR Code sem lockerId. Gere um QR Code com o locker correto."}
+            </CardDescription>
+          </div>
+        </CardHeader>
 
-        <Card className="border-neutral-800 bg-neutral-950/80">
-          <CardHeader>
-            <div className="flex items-start gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-neutral-100 text-neutral-950">
-                <BoxesIcon />
-              </div>
-              <div>
-                <CardTitle>Ola, {profile?.name ?? "usuario"}</CardTitle>
-                <CardDescription>
-                  Esta tela envia apenas o comando de liberacao. Ela nao da
-                  acesso ao dashboard administrativo.
-                </CardDescription>
-              </div>
+        <CardContent className="space-y-4">
+          {isLoadingAuth ? (
+            <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2Icon className="animate-spin" />
+              Verificando sessao...
             </div>
-          </CardHeader>
+          ) : null}
 
-          <CardContent className="space-y-4">
-            {allowedLockerIds.length > 0 ? (
-              allowedLockerIds.map((lockerId) => (
-                <div
-                  className="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/40 p-4 sm:flex-row sm:items-center sm:justify-between"
-                  key={lockerId}
-                >
-                  <div>
-                    <p className="font-medium">{lockerId}</p>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Locker autorizado para este usuario.
-                    </p>
-                  </div>
-
-                  <Button
-                    disabled={isSendingCommand}
-                    onClick={() => void handleOpenLocker(lockerId)}
-                    type="button"
-                  >
-                    <UnlockIcon />
-                    Liberar
-                  </Button>
-                </div>
-              ))
-            ) : (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
-                Nenhum locker permitido foi encontrado no seu perfil.
+          {showLoginForm ? (
+            <form className="space-y-4" onSubmit={handleSubmitLogin}>
+              <div className="grid gap-2">
+                <Label htmlFor="email">Email</Label>
+                <Input
+                  id="email"
+                  autoComplete="email"
+                  className="border-neutral-700 bg-neutral-900/70"
+                  disabled={isSubmittingLogin || !lockerId}
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                  type="email"
+                  value={email}
+                />
               </div>
-            )}
 
-            {feedback ? (
-              <p className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-3 text-sm text-muted-foreground">
-                {feedback}
-              </p>
-            ) : null}
+              <div className="grid gap-2">
+                <Label htmlFor="password">Senha</Label>
+                <Input
+                  id="password"
+                  autoComplete="current-password"
+                  className="border-neutral-700 bg-neutral-900/70"
+                  disabled={isSubmittingLogin || !lockerId}
+                  onChange={(event) => setPassword(event.target.value)}
+                  required
+                  type="password"
+                  value={password}
+                />
+              </div>
 
-            {profile?.role === "super" ? (
               <Button
-                onClick={() => void navigate({ to: "/" })}
+                className="w-full"
+                disabled={isSubmittingLogin || !lockerId}
+                type="submit"
+              >
+                {isSubmittingLogin ? "Entrando..." : "Entrar e liberar"}
+              </Button>
+            </form>
+          ) : null}
+
+          {showOpeningState ? (
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 text-sm text-muted-foreground">
+              <Loader2Icon className="animate-spin" />
+              Login aprovado. Enviando liberacao para a ESP32...
+            </div>
+          ) : null}
+
+          {commandStatus === "opened" || commandStatus === "closing" ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-center">
+                <p className="font-medium text-emerald-200">
+                  Sucesso! O sinal de abertura foi enviado.
+                </p>
+                <p className="mt-1 text-sm text-emerald-200/80">
+                  Retire ou deposite o item no locker e depois simule o
+                  fechamento.
+                </p>
+              </div>
+
+              <Button
+                className="w-full"
+                disabled={commandStatus === "closing"}
+                onClick={() => void handleCloseLocker()}
                 type="button"
                 variant="outline"
               >
-                Ir para o dashboard
+                <DoorClosedIcon />
+                {commandStatus === "closing"
+                  ? "Enviando fechamento..."
+                  : "Simular fechamento do locker"}
               </Button>
-            ) : null}
-          </CardContent>
-        </Card>
-      </div>
+            </div>
+          ) : null}
+
+          {commandStatus === "closed" ? (
+            <div className="rounded-xl border border-neutral-800 bg-neutral-900/60 p-4 text-center">
+              <p className="font-medium">Locker fechado.</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                O comando de fechamento foi enviado para a ESP32.
+              </p>
+            </div>
+          ) : null}
+
+          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+
+          {isAuthenticated ? (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button
+                className="w-full"
+                onClick={handleSignOut}
+                type="button"
+                variant="outline"
+              >
+                <LogOutIcon />
+                Sair
+              </Button>
+
+              {profile?.role === "super" ? (
+                <Button
+                  className="w-full"
+                  onClick={handleGoToDashboard}
+                  type="button"
+                >
+                  Dashboard
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
     </main>
   );
 }

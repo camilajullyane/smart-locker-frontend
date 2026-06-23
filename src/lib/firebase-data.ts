@@ -62,6 +62,8 @@ export type SmartLockerData = {
   lockers: Locker[];
 };
 
+export type LockerCommandAction = "open" | "close";
+
 function normalizeUid(value: string) {
   return value.replaceAll("_", ":").toUpperCase();
 }
@@ -217,11 +219,13 @@ export async function fetchAppUserProfile({
   };
 }
 
-export async function createLockerOpenCommand({
+export async function createLockerCommand({
+  action,
   lockerId,
   user,
   idToken,
 }: {
+  action: LockerCommandAction;
   lockerId: string;
   user: AppUserProfile;
   idToken: string;
@@ -236,7 +240,7 @@ export async function createLockerOpenCommand({
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        action: "open",
+        action,
         allowed: true,
         commandId,
         createdAtMs: now,
@@ -254,6 +258,18 @@ export async function createLockerOpenCommand({
   }
 
   return commandId;
+}
+
+export async function createLockerOpenCommand({
+  lockerId,
+  user,
+  idToken,
+}: {
+  lockerId: string;
+  user: AppUserProfile;
+  idToken: string;
+}) {
+  return createLockerCommand({ action: "open", idToken, lockerId, user });
 }
 
 export function mapFirebaseDatabase(database: FirebaseDatabase): SmartLockerData {
