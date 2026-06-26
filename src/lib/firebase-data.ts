@@ -8,10 +8,6 @@ import type { User, UserAccessEvent } from "@/types/user";
 
 export const FIREBASE_DATABASE_URL =
   "https://projeto-top-redes-default-rtdb.firebaseio.com";
-const FIREBASE_PROJECT_ID =
-  import.meta.env.VITE_FIREBASE_PROJECT_ID ?? "projeto-top-redes";
-const FIREBASE_FUNCTIONS_REGION =
-  import.meta.env.VITE_FIREBASE_FUNCTIONS_REGION ?? "us-central1";
 
 export type AppUserRole = "super" | "locker_user";
 
@@ -128,6 +124,18 @@ function buildFirebaseDatabaseUrl(path: string, idToken?: string) {
   }
 
   return url.toString();
+}
+
+function getFirebaseApiKey() {
+  const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
+
+  if (!apiKey) {
+    throw new Error(
+      "Configure VITE_FIREBASE_API_KEY no ambiente do frontend.",
+    );
+  }
+
+  return apiKey;
 }
 
 function normalizeAppUserRole(role?: string): AppUserRole {
@@ -454,6 +462,7 @@ export async function createLockerUser({
     password?: string;
     phone?: string;
     rfidCardNumber: string;
+    role: string;
   };
 }) {
   if (!idToken) {
@@ -464,49 +473,86 @@ export async function createLockerUser({
     throw new Error("Informe uma senha com pelo menos 6 caracteres.");
   }
 
-  const response = await fetch(
-    `https://${FIREBASE_FUNCTIONS_REGION}-${FIREBASE_PROJECT_ID}.cloudfunctions.net/createLockerUser`,
+  const authResponse = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${getFirebaseApiKey()}`,
     {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${idToken}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        data: {
+        email: values.email,
+        password: values.password,
+        returnSecureToken: true,
+      }),
+    },
+  );
+
+  const authPayload = (await authResponse.json()) as {
+    email?: string;
+    error?: { message?: string };
+    localId?: string;
+  };
+
+  if (!authResponse.ok || authPayload.error || !authPayload.localId) {
+    throw new Error(
+      authPayload.error?.message ?? "Nao foi possivel criar o usuario no Auth.",
+    );
+  }
+
+  const now = Date.now();
+  const uid = authPayload.localId;
+  const authorizedUserKey = rfidToAuthorizedUserKey(values.rfidCardNumber);
+  const databaseResponse = await fetch(
+    buildFirebaseDatabaseUrl("", idToken),
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        [`appUsers/${uid}`]: {
+          active: true,
+          allowedLockers: {
+            [values.locker]: true,
+          },
+          createdAtMs: now,
           department: values.department ?? "",
           email: values.email,
           lockerId: values.locker,
           name: values.name,
-          password: values.password,
           phone: values.phone ?? "",
-          rfidCardNumber: values.rfidCardNumber,
+          role: "locker_user",
+          updatedAtMs: now,
+        },
+        [`authorizedUsers/${authorizedUserKey}`]: {
+          active: true,
+          createdAtMs: now,
+          deleted: false,
+          department: values.department ?? "",
+          email: values.email,
+          locker: values.locker,
+          name: values.name,
+          phone: values.phone ?? "",
+          role: values.role,
+          updatedAtMs: now,
         },
       }),
     },
   );
 
-  const payload = (await response.json()) as {
-    error?: { message?: string };
-    result?: {
-      authorizedUserKey: string;
-      email: string;
-      lockerId: string;
-      uid: string;
-    };
-  };
-
-  if (!response.ok || payload.error) {
+  if (!databaseResponse.ok) {
     throw new Error(
-      payload.error?.message ?? "Nao foi possivel criar o usuario no Auth.",
+      "Usuario criado no Auth, mas nao foi possivel salvar os dados no Database.",
     );
   }
 
-  if (!payload.result) {
-    throw new Error("A funcao nao retornou os dados do usuario criado.");
-  }
-
-  return payload.result;
+  return {
+    authorizedUserKey,
+    email: values.email,
+    lockerId: values.locker,
+    uid,
+  };
 }
 
 export async function softDeleteAuthorizedUser({
@@ -572,24 +618,37 @@ export function mapFirebaseDatabase(
       ([, log]) => normalizeStatus(log.status) === "authorized",
     ).length;
     const deniedCount = userLogs.length - authorizedCount;
-    const createdAt = toIsoDate(userLogs.at(-1)?.[1].timestampMs);
-    const updatedAt = toIsoDate(latestLog?.timestampMs);
+    const createdAt = user.createdAtMs
+      ? new Date(user.createdAtMs).toISOString()
+      : toIsoDate(userLogs.at(-1)?.[1].timestampMs);
+    const updatedAt = user.updatedAtMs
+      ? new Date(user.updatedAtMs).toISOString()
+      : toIsoDate(latestLog?.timestampMs);
+    const deletedAt = user.deletedAtMs
+      ? new Date(user.deletedAtMs)
+      : undefined;
+    const locker = getPrimaryLockerId(user);
 
     return {
       id: userKey,
-      name: user.name ?? uid,
-      email: `${userKey.toLowerCase()}@rfid.local`,
-      role: "Usuario",
-      status: user.active === false ? "blocked" : "active",
-      rfidCardNumber: uid,
+      name: user.name ?? user.email ?? userKey,
+      email: user.email ?? `${userKey}@auth.local`,
+      role: mapAppUserRole(user.role),
+      status: user.deleted ? "deleted" : user.active === false ? "blocked" : "active",
+      rfidCardNumber,
       lastLockerAccess: toIsoDate(latestLog?.timestampMs),
       createdAt: new Date(createdAt),
       updatedAt: new Date(updatedAt),
-      locker: latestLog?.lockerId ?? "Sem locker",
+      locker: authorizedUser?.locker ?? latestLog?.lockerId ?? locker,
+      phone: user.phone ?? authorizedUser?.phone,
+      department: user.department,
       accessCount: authorizedCount,
       deniedAccessCount: deniedCount,
       lastAccessStatus: normalizeStatus(latestLog?.status),
-      recentEvents: getUserEvents(uid, logEntries, toIsoDate),
+      deletedAt,
+      recentEvents: authorizedUserKey
+        ? getUserEvents(rfidCardNumber, logEntries, toIsoDate)
+        : [],
     };
   });
 
