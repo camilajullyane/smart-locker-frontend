@@ -36,4 +36,6 @@ export type UserFormValues = Pick<
   | "locker"
   | "phone"
   | "department"
->;
+> & {
+  password?: string;
+};

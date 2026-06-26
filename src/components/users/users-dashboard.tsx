@@ -8,10 +8,16 @@ import {
   UsersIcon,
 } from "lucide-react";
 
+import { useAuth } from "@/auth/auth-context";
 import type { User, UserFormValues } from "@/types/user";
 import { UserFormSheet } from "@/components/users/user-form-sheet";
 import { UsersTable } from "@/components/users/users-table";
 import { useSmartLockerData } from "@/hooks/use-smart-locker-data";
+import {
+  createLockerUser,
+  saveAuthorizedUser,
+  softDeleteAuthorizedUser,
+} from "@/lib/firebase-data";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -51,6 +57,7 @@ const emptyFormValues: UserFormValues = {
   locker: "",
   phone: "",
   department: "",
+  password: "",
 };
 
 function userToFormValues(user: User): UserFormValues {
@@ -63,29 +70,7 @@ function userToFormValues(user: User): UserFormValues {
     locker: user.locker,
     phone: user.phone ?? "",
     department: user.department ?? "",
-  };
-}
-
-function createUser(values: UserFormValues): User {
-  const now = new Date();
-
-  return {
-    id: `usr-${crypto.randomUUID()}`,
-    name: values.name,
-    email: values.email,
-    role: values.role,
-    status: values.status,
-    rfidCardNumber: values.rfidCardNumber,
-    locker: values.locker,
-    phone: values.phone,
-    department: values.department,
-    createdAt: now,
-    updatedAt: now,
-    lastLockerAccess: now.toISOString(),
-    accessCount: 0,
-    deniedAccessCount: 0,
-    lastAccessStatus: "authorized",
-    recentEvents: [],
+    password: "",
   };
 }
 
@@ -103,11 +88,8 @@ function matchesSearch(user: User, search: string) {
 }
 
 export function UsersDashboard() {
+  const { idToken } = useAuth();
   const { users: firebaseUsers, isLoading, error } = useSmartLockerData();
-  const [createdUsers, setCreatedUsers] = useState<User[]>([]);
-  const [userOverrides, setUserOverrides] = useState<
-    Record<string, Partial<User>>
-  >({});
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -115,13 +97,10 @@ export function UsersDashboard() {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [formValues, setFormValues] = useState<UserFormValues>(emptyFormValues);
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [isSavingUser, setIsSavingUser] = useState(false);
 
-  const users = useMemo(() => {
-    return [...createdUsers, ...firebaseUsers].map((user) => ({
-      ...user,
-      ...userOverrides[user.id],
-    }));
-  }, [createdUsers, firebaseUsers, userOverrides]);
+  const users = firebaseUsers;
 
   const selectedUser = users.find((user) => user.id === selectedUserId) ?? null;
 
@@ -157,58 +136,56 @@ export function UsersDashboard() {
     setFormMode("edit");
   }
 
-  function handleSubmitUser(values: UserFormValues) {
-    if (formMode === "edit" && editingUser) {
-      const updatedUser = {
-        ...editingUser,
-        ...values,
-        deletedAt:
-          values.status === "deleted"
-            ? (editingUser.deletedAt ?? new Date())
-            : undefined,
-        updatedAt: new Date(),
-      };
+  async function handleSubmitUser(values: UserFormValues) {
+    setMutationError(null);
+    setIsSavingUser(true);
 
-      setCreatedUsers((currentUsers) =>
-        currentUsers.map((user) =>
-          user.id === editingUser.id ? updatedUser : user,
-        ),
+    try {
+      const savedUserId =
+        formMode === "create"
+          ? (
+              await createLockerUser({
+                idToken,
+                values,
+              })
+            ).authorizedUserKey
+          : await saveAuthorizedUser({
+              idToken,
+              previousRfidCardNumber: editingUser?.rfidCardNumber,
+              values,
+            });
+
+      setSelectedUserId(savedUserId);
+      setFormMode(null);
+      setEditingUser(null);
+    } catch (caughtError) {
+      setMutationError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "Nao foi possivel salvar o usuario.",
       );
-      setUserOverrides((currentOverrides) => ({
-        ...currentOverrides,
-        [editingUser.id]: updatedUser,
-      }));
-      setSelectedUserId(editingUser.id);
+    } finally {
+      setIsSavingUser(false);
     }
-
-    if (formMode === "create") {
-      const newUser = createUser(values);
-      setCreatedUsers((currentUsers) => [newUser, ...currentUsers]);
-      setSelectedUserId(newUser.id);
-    }
-
-    setFormMode(null);
-    setEditingUser(null);
   }
 
-  function handleSoftDelete(user: User) {
-    const deletedUser = {
-      ...user,
-      status: "deleted",
-      deletedAt: new Date(),
-      updatedAt: new Date(),
-    };
+  async function handleSoftDelete(user: User) {
+    setMutationError(null);
 
-    setCreatedUsers((currentUsers) =>
-      currentUsers.map((currentUser) =>
-        currentUser.id === user.id ? deletedUser : currentUser,
-      ),
-    );
-    setUserOverrides((currentOverrides) => ({
-      ...currentOverrides,
-      [user.id]: deletedUser,
-    }));
-    setDeleteTarget(null);
+    try {
+      await softDeleteAuthorizedUser({
+        idToken,
+        rfidCardNumber: user.rfidCardNumber,
+      });
+      setDeleteTarget(null);
+      setSelectedUserId(null);
+    } catch (caughtError) {
+      setMutationError(
+        caughtError instanceof Error
+          ? caughtError.message
+          : "Nao foi possivel excluir o usuario.",
+      );
+    }
   }
 
   return (
@@ -253,6 +230,10 @@ export function UsersDashboard() {
       ) : null}
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
+
+      {mutationError ? (
+        <p className="text-sm text-destructive">{mutationError}</p>
+      ) : null}
 
       <Card className="bg-neutral-950/60">
         <CardHeader className="gap-4 border-b border-border pb-4 md:flex md:flex-row md:items-center md:justify-between">
@@ -314,6 +295,7 @@ export function UsersDashboard() {
         mode={formMode}
         values={formValues}
         open={Boolean(formMode)}
+        isSubmitting={isSavingUser}
         onOpenChange={(open) => {
           if (!open) {
             setFormMode(null);
@@ -340,7 +322,7 @@ export function UsersDashboard() {
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              onClick={() => deleteTarget && handleSoftDelete(deleteTarget)}
+              onClick={() => deleteTarget && void handleSoftDelete(deleteTarget)}
             >
               Excluir
             </AlertDialogAction>

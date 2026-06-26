@@ -39,6 +39,7 @@ export function UserFormSheet({
   mode,
   values,
   open,
+  isSubmitting = false,
   onOpenChange,
   onValuesChange,
   onSubmit,
@@ -46,6 +47,7 @@ export function UserFormSheet({
   mode: "create" | "edit" | null;
   values: UserFormValues;
   open: boolean;
+  isSubmitting?: boolean;
   onOpenChange: (open: boolean) => void;
   onValuesChange: (values: UserFormValues) => void;
   onSubmit: (values: UserFormValues) => void;
@@ -81,6 +83,7 @@ export function UserFormSheet({
               value={values.name}
               onChange={(event) => updateField("name", event.target.value)}
               className={fieldClassName}
+              disabled={isSubmitting}
               required
             />
           </div>
@@ -95,9 +98,32 @@ export function UserFormSheet({
               value={values.email}
               onChange={(event) => updateField("email", event.target.value)}
               className={fieldClassName}
+              disabled={isSubmitting}
               required
             />
           </div>
+
+          {mode === "create" ? (
+            <div className="grid gap-2">
+              <Label htmlFor="password" className={fieldLabelClassName}>
+                Senha de acesso
+              </Label>
+              <Input
+                id="password"
+                type="password"
+                value={values.password ?? ""}
+                onChange={(event) => updateField("password", event.target.value)}
+                placeholder="Minimo de 6 caracteres"
+                className={fieldClassName}
+                disabled={isSubmitting}
+                minLength={6}
+                required
+              />
+              <p className="text-xs text-muted-foreground">
+                Essa senha sera usada pelo usuario para acessar o locker via QR Code.
+              </p>
+            </div>
+          ) : null}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
@@ -105,6 +131,7 @@ export function UserFormSheet({
                 Perfil
               </Label>
               <Select
+                disabled={isSubmitting}
                 value={values.role}
                 onValueChange={(value) => updateField("role", value)}
               >
@@ -126,6 +153,7 @@ export function UserFormSheet({
                 Status
               </Label>
               <Select
+                disabled={isSubmitting}
                 value={values.status}
                 onValueChange={(value) => updateField("status", value)}
               >
@@ -155,6 +183,7 @@ export function UserFormSheet({
               }
               placeholder="04:A3:9F:22:10:6B"
               className={fieldClassName}
+              disabled={isSubmitting}
               required
             />
           </div>
@@ -170,6 +199,7 @@ export function UserFormSheet({
                 onChange={(event) => updateField("locker", event.target.value)}
                 placeholder="Locker A-12"
                 className={fieldClassName}
+                disabled={isSubmitting}
                 required
               />
             </div>
@@ -184,6 +214,7 @@ export function UserFormSheet({
                 onChange={(event) => updateField("phone", event.target.value)}
                 placeholder="+55 81 99999-0000"
                 className={fieldClassName}
+                disabled={isSubmitting}
               />
             </div>
           </div>
@@ -200,6 +231,7 @@ export function UserFormSheet({
               }
               placeholder="Operacao, Logistica, Visitantes..."
               className={fieldClassName}
+              disabled={isSubmitting}
               rows={3}
             />
           </div>
@@ -209,12 +241,17 @@ export function UserFormSheet({
           <Button
             type="button"
             variant="outline"
+            disabled={isSubmitting}
             onClick={() => onOpenChange(false)}
           >
             Cancelar
           </Button>
-          <Button type="submit" form="user-form">
-            {mode === "edit" ? "Salvar alteracoes" : "Cadastrar usuario"}
+          <Button type="submit" form="user-form" disabled={isSubmitting}>
+            {isSubmitting
+              ? "Salvando..."
+              : mode === "edit"
+                ? "Salvar alteracoes"
+                : "Cadastrar usuario"}
           </Button>
         </SheetFooter>
       </SheetContent>
