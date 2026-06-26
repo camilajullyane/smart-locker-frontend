@@ -23,14 +23,22 @@ export type AppUserProfile = {
 type FirebaseAppUser = {
   active?: boolean;
   allowedLockers?: Record<string, boolean>;
+  createdAtMs?: number;
+  deleted?: boolean;
+  deletedAtMs?: number;
+  department?: string;
   email?: string;
   lockerId?: string;
   name?: string;
+  phone?: string;
   role?: string;
+  updatedAtMs?: number;
 };
 
 type FirebaseAuthorizedUser = {
   active?: boolean;
+  email?: string;
+  locker?: string;
   name?: string;
 };
 
@@ -39,6 +47,19 @@ type FirebaseLocker = {
   lastUid?: string;
   state?: string;
   updatedAtMs?: number;
+};
+
+type FirebaseLockerCommand = {
+  action?: string;
+  allowed?: boolean;
+  commandId?: string;
+  createdAtMs?: number;
+  expiresAtMs?: number;
+  processedAtDeviceMs?: number;
+  requestedBy?: string;
+  requestedByEmail?: string;
+  requestedByName?: string;
+  status?: string;
 };
 
 type FirebaseLog = {
@@ -53,6 +74,7 @@ type FirebaseLog = {
 type FirebaseDatabase = {
   appUsers?: Record<string, FirebaseAppUser>;
   authorizedUsers?: Record<string, FirebaseAuthorizedUser>;
+  lockerCommands?: Record<string, FirebaseLockerCommand>;
   lockers?: Record<string, FirebaseLocker>;
   logs?: Record<string, FirebaseLog>;
 };
@@ -113,6 +135,39 @@ function getAllowedLockers(user: FirebaseAppUser) {
   return {};
 }
 
+function getPrimaryLockerId(user: FirebaseAppUser) {
+  const allowedLockerId = Object.entries(getAllowedLockers(user)).find(
+    ([, allowed]) => allowed,
+  )?.[0];
+
+  return allowedLockerId ?? user.lockerId ?? "Sem locker";
+}
+
+function mapAppUserRole(role?: string) {
+  if (role === "super") {
+    return "Administrador";
+  }
+
+  return "Usuario";
+}
+
+function findAuthorizedUserByEmail(
+  appUser: FirebaseAppUser,
+  authorizedUsers: Record<string, FirebaseAuthorizedUser>,
+) {
+  const email = appUser.email?.trim().toLowerCase();
+
+  if (!email) {
+    return null;
+  }
+
+  return (
+    Object.entries(authorizedUsers).find(([, authorizedUser]) => {
+      return authorizedUser.email?.trim().toLowerCase() === email;
+    }) ?? null
+  );
+}
+
 function normalizeStatus(value?: string) {
   return value?.toLowerCase() === "authorized" ? "authorized" : "denied";
 }
@@ -133,30 +188,32 @@ function getReferenceNow(logs: FirebaseLog[]) {
   };
 }
 
-function getLockerStatus(locker: FirebaseLocker): LockerStatus {
-  const state = locker.state?.toLowerCase();
+function getDeviceStatus(): DeviceStatus {
+  return "online";
+}
 
-  if (state === "blocked") {
+function getCommandLockerStatus(command: FirebaseLockerCommand): LockerStatus {
+  if (command.allowed === false || command.status === "ignored") {
     return "maintenance";
   }
 
-  if (state === "offline") {
-    return "offline";
-  }
-
-  if (state === "open") {
+  if (command.action === "open" && command.status !== "expired") {
     return "occupied";
   }
 
   return "available";
 }
 
-function getDoorState(locker: FirebaseLocker): DoorState {
-  return locker.state?.toLowerCase() === "open" ? "open" : "closed";
+function getCommandDoorState(command: FirebaseLockerCommand): DoorState {
+  if (command.action === "open" && command.status !== "expired") {
+    return "open";
+  }
+
+  return "closed";
 }
 
-function getDeviceStatus(): DeviceStatus {
-  return "online";
+function getCommandTimestampMs(command: FirebaseLockerCommand) {
+  return command.processedAtDeviceMs ?? command.createdAtMs ?? command.expiresAtMs;
 }
 
 function getUserEvents(
@@ -287,15 +344,26 @@ export async function createLockerOpenCommand({
 }
 
 export function mapFirebaseDatabase(database: FirebaseDatabase): SmartLockerData {
+  const appUsers = database.appUsers ?? {};
   const authorizedUsers = database.authorizedUsers ?? {};
-  const lockerEntries = Object.entries(database.lockers ?? {});
+  const lockerCommands = database.lockerCommands ?? {};
+  const firebaseLockers = database.lockers ?? {};
   const logEntries = Object.entries(database.logs ?? {});
   const logs = logEntries.map(([, log]) => log);
   const toIsoDate = getReferenceNow(logs);
 
-  const users = Object.entries(authorizedUsers).map(([userKey, user]) => {
-    const uid = normalizeUid(userKey);
-    const userLogs = logEntries.filter(([, log]) => normalizeUid(log.uid ?? "") === uid);
+  const users = Object.entries(appUsers).map(([userKey, user]) => {
+    const authorizedUserEntry = findAuthorizedUserByEmail(user, authorizedUsers);
+    const authorizedUserKey = authorizedUserEntry?.[0];
+    const authorizedUser = authorizedUserEntry?.[1];
+    const rfidCardNumber = authorizedUserKey
+      ? normalizeUid(authorizedUserKey)
+      : "Sem RFID";
+    const userLogs = authorizedUserKey
+      ? logEntries.filter(
+          ([, log]) => normalizeUid(log.uid ?? "") === rfidCardNumber,
+        )
+      : [];
     const latestLog = userLogs.toSorted(([, firstLog], [, secondLog]) => {
       return (secondLog.timestampMs ?? 0) - (firstLog.timestampMs ?? 0);
     })[0]?.[1];
@@ -303,60 +371,80 @@ export function mapFirebaseDatabase(database: FirebaseDatabase): SmartLockerData
       ([, log]) => normalizeStatus(log.status) === "authorized",
     ).length;
     const deniedCount = userLogs.length - authorizedCount;
-    const createdAt = toIsoDate(userLogs.at(-1)?.[1].timestampMs);
-    const updatedAt = toIsoDate(latestLog?.timestampMs);
+    const createdAt = user.createdAtMs
+      ? new Date(user.createdAtMs).toISOString()
+      : toIsoDate(userLogs.at(-1)?.[1].timestampMs);
+    const updatedAt = user.updatedAtMs
+      ? new Date(user.updatedAtMs).toISOString()
+      : toIsoDate(latestLog?.timestampMs);
+    const deletedAt = user.deletedAtMs
+      ? new Date(user.deletedAtMs)
+      : undefined;
+    const locker = getPrimaryLockerId(user);
 
     return {
       id: userKey,
-      name: user.name ?? uid,
-      email: `${userKey.toLowerCase()}@rfid.local`,
-      role: "Usuario",
-      status: user.active === false ? "blocked" : "active",
-      rfidCardNumber: uid,
+      name: user.name ?? user.email ?? userKey,
+      email: user.email ?? `${userKey}@auth.local`,
+      role: mapAppUserRole(user.role),
+      status: user.deleted ? "deleted" : user.active === false ? "blocked" : "active",
+      rfidCardNumber,
       lastLockerAccess: toIsoDate(latestLog?.timestampMs),
       createdAt: new Date(createdAt),
       updatedAt: new Date(updatedAt),
-      locker: latestLog?.lockerId ?? "Sem locker",
+      locker: authorizedUser?.locker ?? latestLog?.lockerId ?? locker,
+      phone: user.phone,
+      department: user.department,
       accessCount: authorizedCount,
       deniedAccessCount: deniedCount,
       lastAccessStatus: normalizeStatus(latestLog?.status),
-      recentEvents: getUserEvents(uid, logEntries, toIsoDate),
+      deletedAt,
+      recentEvents: authorizedUserKey
+        ? getUserEvents(rfidCardNumber, logEntries, toIsoDate)
+        : [],
     };
   });
 
-  const lockers = lockerEntries.map(([lockerId, locker]) => {
+  const lockers = Object.entries(lockerCommands).map(([lockerId, command]) => {
+    const locker = firebaseLockers[lockerId];
     const lockerLogs = logEntries.filter(([, log]) => log.lockerId === lockerId);
     const latestLog = lockerLogs.toSorted(([, firstLog], [, secondLog]) => {
       return (secondLog.timestampMs ?? 0) - (firstLog.timestampMs ?? 0);
     })[0]?.[1];
-    const lastUid = locker.lastUid ?? latestLog?.uid;
+    const lastUid = locker?.lastUid ?? latestLog?.uid;
     const assignedUser = lastUid
       ? authorizedUsers[uidToKey(lastUid)]?.name
       : undefined;
     const deniedAccessCount = lockerLogs.filter(
       ([, log]) => normalizeStatus(log.status) === "denied",
     ).length;
-    const lastActivityMs = locker.updatedAtMs ?? latestLog?.timestampMs;
+    const commandTimestampMs = getCommandTimestampMs(command);
+    const lastActivityMs =
+      commandTimestampMs ?? locker?.updatedAtMs ?? latestLog?.timestampMs;
+    const requestedBy =
+      command.requestedByName ?? command.requestedByEmail ?? assignedUser;
 
     return {
       id: lockerId,
       name: lockerId,
-      zone: latestLog?.source ?? "Firebase",
-      status: getLockerStatus(locker),
-      doorState: getDoorState(locker),
-      assignedUser,
-      esp32Id: latestLog?.source ?? "ESP32",
-      esp32Name: latestLog?.source ?? "ESP32",
+      zone: `Comando: ${command.status ?? "sem status"}`,
+      status: getCommandLockerStatus(command),
+      doorState: getCommandDoorState(command),
+      assignedUser: requestedBy,
+      esp32Id: latestLog?.source ?? lockerId,
+      esp32Name: latestLog?.source ?? `ESP32 ${lockerId}`,
       deviceStatus: getDeviceStatus(),
       lastHeartbeatAt: toIsoDate(lastActivityMs),
-      lastAccessAt: toIsoDate(latestLog?.timestampMs ?? locker.updatedAtMs),
+      lastAccessAt: toIsoDate(commandTimestampMs ?? latestLog?.timestampMs),
       lastRfidRead: lastUid ? normalizeUid(lastUid) : undefined,
       accessCount: lockerLogs.filter(
         ([, log]) => normalizeStatus(log.status) === "authorized",
       ).length,
       deniedAccessCount,
       alertsCount:
-        deniedAccessCount + (locker.lastEvent === "denied_access" ? 1 : 0),
+        deniedAccessCount +
+        (locker?.lastEvent === "denied_access" ? 1 : 0) +
+        (command.allowed === false ? 1 : 0),
     };
   });
 
